@@ -1,24 +1,19 @@
 """
-esvcp_fixed.py — ESVCP with the three synchronisation defects repaired.
+esvcp.py - reference implementation of ESVCP (third release).
 
-Changes relative to the published MATLAB (each marked FIX-n below):
+Changes relative to the second release:
 
-FIX-1  esvcp_extract now uses the SAME entropy-filtered index the embedder
-       used. The published extractor used the raw permutation.
-
-FIX-2  Eligibility is computed from bit-planes B3..B7 only (img & 0xF8).
-       MLCI writes to B0..B2, so those high planes are identical in cover
-       and stego, and the RECEIVER can rebuild the index without the cover.
-       This is what makes FIX-1 realisable in practice.
-
-FIX-3  AEDQ is removed from the post-embedding path. Any operation that
-       runs after MLCI and alters pixel values destroys the payload, and
-       any operation that alters B3..B7 desynchronises the index. See
-       ablation_aedq() for the measured cost of leaving it in.
-
-Saliency: the published try/except in sasg_shares.m always fell through to
-spectral residual, and a fixed tau=0.5 selected <0.5% of pixels. Threshold
-is now Otsu on the saliency map - parameter-free and reproducible.
+  * Framed payload: a 32-bit unsigned big-endian length header is written to
+    B0 at the first 32 keyed eligible positions, so the receiver needs only
+    the stego-image and the key (frame_embed / frame_extract).
+  * Seed: x0 = k1 / 2^32 with k1 a 32-bit integer key (seed_from_key).
+  * Entropy is normalised by log2(32) = 5 bits, the maximum for an image
+    restricted to planes B3..B7. The threshold 0.32 is the same cut-off
+    (1.6 bits) as 0.20 under the former division by 8, so the eligible sets
+    are unchanged.
+  * Share carriers: saliency is computed on the cover with B0 cleared. Carrier
+    embedding writes only B0, so the holders of the carriers rebuild the same
+    partition without the cover.
 """
 import numpy as np
 from skimage.filters import threshold_otsu
@@ -28,8 +23,18 @@ from skimage.metrics import structural_similarity as ssim_fn
 from scipy.ndimage import uniform_filter, gaussian_filter
 
 MU = 3.9999
-H_THRESH = 0.2
+H_MAX = 5.0                               # log2(32): five planes B3..B7
+H_THRESH = 0.32                           # 1.6 bits of local entropy
+HEADER_BITS = 32
 HIGH_PLANE_MASK = np.uint8(0xF8)          # keeps B3..B7, clears B0..B2
+
+
+def seed_from_key(k1):
+    """32-bit integer key -> logistic-map seed in (0,1)."""
+    k1 = int(k1)
+    if not 0 < k1 < 2 ** 32:
+        raise ValueError("k1 must be in 1 .. 2^32-1")
+    return k1 / 2.0 ** 32
 
 
 def logistic_map_perm(x0, mu, N):
@@ -46,7 +51,7 @@ def logistic_map_perm(x0, mu, N):
 
 
 def entropy_map(img, win=7):
-    return np.clip(rank_entropy(img, footprint_rectangle((win, win))) / 8.0, 0, 1)
+    return np.clip(rank_entropy(img, footprint_rectangle((win, win))) / H_MAX, 0, 1)
 
 
 def eligibility(img, win=7):
@@ -123,19 +128,76 @@ def extract(stego, key, n_bits):
     return out
 
 
-def sasg_shares(cover, secret_bits, seed=None):
-    M, N = cover.shape
-    sal_mask, sal, tau = saliency_mask(cover)
+def _keyed_eligible(img, k1):
+    valid, _ = eligibility(img)
+    perm = logistic_map_perm(seed_from_key(k1), MU, img.size)
+    return perm[valid.ravel()[perm]]
 
-    L = min(len(secret_bits), M * N)
-    sec = np.zeros(M * N, bool)
-    sec[:L] = secret_bits[:L].astype(bool)
-    sec = sec.reshape(M, N)
 
-    rng = np.random.default_rng(seed)
-    V1 = rng.integers(0, 2, (M, N)).astype(bool)
-    V2 = np.logical_xor(V1, sec)          # XOR(V1,V2) == secret EVERYWHERE
-    return [V1, V2], sal_mask, sal, tau
+def _put(flat, idx, plane, bits):
+    m = np.uint8(1 << plane)
+    flat[idx] = (flat[idx] & ~m) | (bits.astype(np.uint8) << plane)
+
+
+def frame_embed(cover, bits, k1, planes="60/30/10"):
+    """[32-bit header L][L payload bits]; payload cut to the net capacity."""
+    seq = _keyed_eligible(cover, k1)
+    if len(seq) <= HEADER_BITS:
+        raise ValueError("cover has no net capacity")
+    L = min(len(bits), len(seq) - HEADER_BITS)
+    head = np.unpackbits(np.array([L], ">u4").view(np.uint8))
+    out = cover.ravel().copy()
+    _put(out, seq[:HEADER_BITS], 0, head)
+    idx, b = seq[HEADER_BITS:HEADER_BITS + L], np.asarray(bits[:L])
+    n0, n1, _ = _slices(L) if planes == "60/30/10" else (L, 0, 0)
+    _put(out, idx[:n0], 0, b[:n0])
+    _put(out, idx[n0:n0 + n1], 1, b[n0:n0 + n1])
+    _put(out, idx[n0 + n1:], 2, b[n0 + n1:])
+    return out.reshape(cover.shape), dict(
+        n_eligible=len(seq), net_capacity=len(seq) - HEADER_BITS,
+        n_embedded=L, truncated=L < len(bits))
+
+
+def frame_extract(stego, k1):
+    """Uses the stego-image and k1 only."""
+    seq, f = _keyed_eligible(stego, k1), stego.ravel()
+    L = int(np.packbits(f[seq[:HEADER_BITS]] & 1).view(">u4")[0])
+    if L > len(seq) - HEADER_BITS:
+        raise ValueError("invalid header: wrong key or altered image")
+    idx = seq[HEADER_BITS:HEADER_BITS + L]
+    n0, n1, _ = _slices(L)
+    return np.concatenate([f[idx[:n0]] & 1, (f[idx[n0:n0 + n1]] >> 1) & 1,
+                           (f[idx[n0 + n1:]] >> 2) & 1]).astype(np.uint8)
+
+
+def free_set(img):
+    """Raster indices of the non-salient pixels; invariant to changes in B0."""
+    sal, _, tau = saliency_mask(img & np.uint8(0xFE))
+    return np.flatnonzero(~sal.ravel()), sal, tau
+
+
+def share_embed(cover, secret_bits, rng):
+    """secret_bits fills the free set in raster order; zero-padded if short.
+    rng must be a cryptographic generator in deployment; experiments pass a
+    seeded generator so that results can be reproduced."""
+    idx, sal, tau = free_set(cover)
+    if len(secret_bits) > len(idx):
+        raise ValueError("secret exceeds share capacity")
+    s = np.zeros(len(idx), np.uint8)
+    s[:len(secret_bits)] = secret_bits
+    v1 = rng.integers(0, 2, len(idx)).astype(np.uint8)
+    out = []
+    for v in (v1, v1 ^ s):
+        c = cover.ravel().copy()
+        _put(c, idx, 0, v)
+        out.append(c.reshape(cover.shape))
+    return out[0], out[1], sal, tau
+
+
+def share_recover(c1, c2):
+    """Uses the two carriers only."""
+    idx, _, _ = free_set(c1)
+    return (c1.ravel()[idx] ^ c2.ravel()[idx]) & 1
 
 
 def metrics(a, b):
