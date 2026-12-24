@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "ESVCP: Entropy-Adaptive Multilayer LSB Embedding for Semantic Visual Cryptography"
+title: "ESVCP: Entropy-Adaptive Multilayer LSB Embedding for Saliency-Aware Visual Cryptography"
 message: "If you use this software, please cite the accompanying article."
 type: software
 authors:
@@ -11,12 +11,12 @@ authors:
     family-names: Sankaranarayanan
     affiliation: "King Faisal University, Al Ahsa, Saudi Arabia"
     email: ssuresh@kfu.edu.sa
-doi: 10.5281/zenodo.22799610
+doi: 10.5281/zenodo.22799609
 license: MIT
-repository-code: "https://github.com/johnblesswin/esvcp"
+repository-code: "https://github.com/johnblesswina/esvcp"
 identifiers:
   - type: doi
-    value: 10.5281/zenodo.22799610
+    value: 10.5281/zenodo.22799609
     description: "Archived software release"
-version: "2.0.0"
-date-released: "2026-09-16"
+version: "3.0.0"
+date-released: "2026-12-24"
