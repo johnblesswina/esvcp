@@ -1,0 +1,4 @@
+sampled distinct keys 19953775; coinciding post-warm-up states 32748
+mirror keys k, 2^32-k with identical post-warm-up state: 0.707000
+adjacent keys (50 pairs): normalised Hamming distance min 0.999981 mean 0.999996; independent permutations give 0.999996
+Lyapunov exponent at mu=3.9999: 0.6881 nats/iteration (ln 2 = 0.6931)

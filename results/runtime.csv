@@ -1,6 +1,8 @@
-stage,mean_ms,sd_ms
-aedq,124.635972,3.241915
-mlci_perm,54.617900,2.921129
-sasg,42.505121,4.106826
-embed,182.205628,3.929548
-extract,181.937489,3.507645
+stage,mean_ms,sd_ms,n
+AEDQ entropy and eligibility,45.043965,1.400601,20
+MLCI permutation,30.709777,1.236172,20
+SASG saliency and partition,22.556004,0.721534,20
+Full embedding,77.018448,2.475769,20
+Full extraction,77.437790,2.406606,20
+Share-carrier generation,23.707794,0.417427,20
+Share recovery,22.434473,0.329965,20
